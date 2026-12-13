@@ -1,0 +1,106 @@
+# Full self-hosted stack: `cp .env.example .env` (set the two secrets), then `docker compose up -d`.
+name: hotfix
+
+x-api-env: &api-env
+  NODE_ENV: production
+  DATABASE_URL: postgresql://hotfix:${POSTGRES_PASSWORD:-hotfix}@postgres:5432/hotfix
+  APP_URL: ${APP_URL:-http://localhost:3000}
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set ENCRYPTION_KEY in .env (openssl rand -hex 32)}
+  SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in .env (openssl rand -hex 32)}
+  ALLOW_SIGNUP: ${ALLOW_SIGNUP:-false}
+  # Shared hosted instance only (see .env.example). Unset means self-hosted.
+  HOSTED: ${HOSTED:-false}
+  POLAR_ACCESS_TOKEN: ${POLAR_ACCESS_TOKEN:-}
+  POLAR_WEBHOOK_SECRET: ${POLAR_WEBHOOK_SECRET:-}
+  POLAR_PRODUCT_ID: ${POLAR_PRODUCT_ID:-}
+  POLAR_ENVIRONMENT: ${POLAR_ENVIRONMENT:-sandbox}
+  GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+  GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
+  GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+  GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+  GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
+  RUN_WORKER_IN_PROCESS: "false"
+  WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  TRUST_PROXY: ${TRUST_PROXY:-false}
+  FIX_GRACE_MINUTES: ${FIX_GRACE_MINUTES:-10}
+  FIX_VERIFY_MINUTES: ${FIX_VERIFY_MINUTES:-60}
+  FIX_VERIFY_MIN_REQUESTS: ${FIX_VERIFY_MIN_REQUESTS:-10}
+  FIX_VERIFY_MAX_WAIT_HOURS: ${FIX_VERIFY_MAX_WAIT_HOURS:-72}
+  # "docker" also needs docker-compose.sandbox.yml, which gives the worker the Docker socket.
+  SANDBOX_RUNNER: ${SANDBOX_RUNNER:-e2b}
+  SANDBOX_DOCKER_IMAGE: ${SANDBOX_DOCKER_IMAGE:-node:22-bookworm}
+  # Anonymous usage stats (see .env.example). HOTFIX_TELEMETRY_DISABLED=1 or DO_NOT_TRACK=1
+  # turns them off; HOTFIX_TELEMETRY_DEBUG=1 logs them instead of sending.
+  HOTFIX_TELEMETRY_DISABLED: ${HOTFIX_TELEMETRY_DISABLED:-}
+  DO_NOT_TRACK: ${DO_NOT_TRACK:-}
+  HOTFIX_TELEMETRY_DEBUG: ${HOTFIX_TELEMETRY_DEBUG:-}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: hotfix
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hotfix}
+      POSTGRES_DB: hotfix
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hotfix"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    image: hotfix-api
+    restart: unless-stopped
+    command: ["api"]
+    environment: *api-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Uncomment to reach the API directly (the web app already proxies /api/*).
+    # ports: ["4000:4000"]
+    extra_hosts:
+      # Lets the API reach Ollama / LM Studio running on the host machine.
+      - "host.docker.internal:host-gateway"
+
+  worker:
+    image: hotfix-api
+    # Built by the api service; never try to pull it from a registry.
+    pull_policy: never
+    restart: unless-stopped
+    command: ["worker"]
+    environment: *api-env
+    depends_on:
+      api:
+        condition: service_healthy
+    # The worker has no HTTP port; "healthy" just means the process is running.
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 30s
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        API_INTERNAL_URL: http://api:4000
+        NEXT_PUBLIC_HOSTED: ${HOSTED:-false}
+        NEXT_PUBLIC_CONTACT_EMAIL: ${CONTACT_EMAIL:-}
+    image: hotfix-web
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  pgdata:

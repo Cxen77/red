@@ -1,0 +1,40 @@
+name: Bug report
+description: Something in Hotfix broke or behaved wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Issues here are public, so remove anything private first: API keys, tokens, emails, repo names, error messages from your app and logs that hold customer data.
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Where do you run Hotfix?
+      options:
+        - Self-hosted
+        - Hosted (usehotfix.com)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Shown in the report link, in `GET /health` on the API, and in the API's startup log.
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Filled in when you use a Report button in the app.
+  - type: textarea
+    id: steps
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs (optional)
+      description: The API or worker log lines around the error, with secrets and customer data removed.
+      render: text

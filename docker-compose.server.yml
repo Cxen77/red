@@ -1,0 +1,46 @@
+# Optional: run Hotfix on a public server with automatic HTTPS (Caddy + Let's Encrypt).
+#
+#   Needs Docker Compose 2.24.4 or newer. Point a DNS A record at the server, set DOMAIN,
+#   APP_URL=https://<DOMAIN> and TRUST_PROXY=1 in .env, open TCP ports 80 and 443 (UDP 443 too
+#   for optional HTTP/3), then:
+#   docker compose -f docker-compose.yml -f docker-compose.server.yml up -d --build
+#
+# Only Caddy is reachable from outside. It replaces any X-Forwarded-For a client sends with the
+# real client address, which is why TRUST_PROXY=1 is right here.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    logging: *logging
+  api:
+    logging: *logging
+  worker:
+    logging: *logging
+  web:
+    ports: !reset []
+    logging: *logging
+
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env, such as hotfix.example.com}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web
+    logging: *logging
+
+volumes:
+  caddy_data:
+  caddy_config:

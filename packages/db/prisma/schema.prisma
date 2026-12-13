@@ -1,0 +1,643 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ── Enums ─────────────────────────────────────────────────────────────────
+
+enum Role {
+  owner
+  member
+}
+
+enum IncidentStatus {
+  open
+  resolved
+  ignored
+}
+
+enum IncidentStage {
+  queued
+  analyzing
+  diagnosed
+  fixing
+  fix_ready
+  /// Running the model's regression test against production's revision, then with the patch.
+  reproducing
+  pr_open
+  /// Fix merged, recovery unconfirmed: waiting for a release that contains the merge commit.
+  merged
+  /// No recurrence in the watch window after a release with the fix went live.
+  recovered
+  failed
+  /// CI failed twice (or never finished); a person has to look.
+  needs_human
+  idle
+}
+
+enum IncidentKind {
+  error
+  spike
+  slow
+}
+
+enum Severity {
+  low
+  medium
+  high
+  critical
+}
+
+enum EventLevel {
+  fatal
+  error
+  warning
+  info
+}
+
+enum EventSource {
+  vercel
+  sentry
+  cli
+  http
+  docker
+}
+
+enum AnalysisStatus {
+  pending
+  running
+  completed
+  failed
+}
+
+enum FixStatus {
+  pending
+  generating
+  ready
+  pr_open
+  merged
+  closed
+  failed
+  dismissed
+}
+
+enum LlmProvider {
+  anthropic
+  openai
+  openrouter
+  openai_compatible
+}
+
+enum ChannelType {
+  telegram
+  slack
+  discord
+  webhook
+  pagerduty
+}
+
+enum JobStatus {
+  queued
+  running
+  done
+  failed
+}
+
+// ── Identity ──────────────────────────────────────────────────────────────
+
+/// Better Auth tables (user / session / account / verification). Sign-in is GitHub only.
+model User {
+  id            String       @id @default(cuid())
+  email         String       @unique
+  name          String
+  emailVerified Boolean      @default(false)
+  image         String?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  sessions      Session[]
+  accounts      Account[]
+  memberships   Membership[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+}
+
+model Account {
+  id                    String    @id @default(cuid())
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+}
+
+model Verification {
+  id         String   @id @default(cuid())
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+}
+
+/// The instance's GitHub App (created in one click via the manifest flow, or from env vars).
+/// It signs people in and gives Hotfix short-lived, per-repo tokens. One row, id "default".
+model GithubApp {
+  id               String   @id @default("default")
+  appId            Int
+  slug             String
+  name             String
+  htmlUrl          String
+  ownerLogin       String
+  clientId         String
+  clientSecretEnc  String
+  privateKeyEnc    String
+  webhookSecretEnc String?
+  createdAt        DateTime @default(now())
+}
+
+/// One row per install: the random id anonymous usage stats are sent under (self-hosted only).
+model Instance {
+  id              String    @id @default("default")
+  telemetryId     String    @unique @default(uuid())
+  lastHeartbeatAt DateTime?
+  createdAt       DateTime  @default(now())
+}
+
+/// Hosted instance only: one row of platform totals per UTC day, with no ids, so the numbers
+/// outlive workspace deletion and analytics retention. Written by the worker (daily-totals.ts).
+model DailyTotal {
+  day              DateTime @id @db.Date
+  /// Totals at the time of the rollup, just after the day ended.
+  users            Int
+  workspaces       Int
+  paidWorkspaces   Int
+  mrrCents         Int
+  /// Workspaces with a real incident or a merged fix in the 7 days up to the day's end.
+  activeWorkspaces Int
+  /// Counts within the day. Sample incidents and their fixes are left out.
+  signups          Int
+  newWorkspaces    Int
+  firstPayments    Int
+  incidents        Int
+  fixesOpened      Int
+  fixesMerged      Int
+  fixesVerified    Int
+  fixesRecurred    Int
+  createdAt        DateTime @default(now())
+}
+
+/// Hosted instance only: each Monday, how the workspaces that started (kind "signup") or first
+/// paid (kind "paid") in a given week are doing now. No ids.
+model WeeklyCohort {
+  kind       String
+  cohortWeek DateTime @db.Date
+  weekOf     DateTime @db.Date
+  /// Cohort workspaces that still exist.
+  workspaces Int
+  /// Of those, how many have access (a paid subscription) now.
+  paid       Int
+  /// Of those, how many had a real incident or a merged fix in the last 7 days.
+  active     Int
+  createdAt  DateTime @default(now())
+
+  @@id([kind, cohortWeek, weekOf])
+  @@index([weekOf])
+}
+
+model Workspace {
+  id          String                @id @default(cuid())
+  name        String
+  incidentSeq Int                   @default(0)
+  createdAt   DateTime              @default(now())
+  updatedAt   DateTime              @updatedAt
+
+  /// Hosted billing (Polar). Unused on self-hosted instances.
+  billingCustomerId   String?
+  subscriptionId      String?   @unique
+  /// Polar's status: incomplete, active, past_due, canceled, unpaid, paused and so on.
+  subscriptionStatus  String?
+  /// "monthly".
+  subscriptionPlan    String?
+  currentPeriodEnd    DateTime?
+  cancelAtPeriodEnd   Boolean   @default(false)
+  /// When the last applied subscription state changed, so a late, older one can't undo it.
+  subscriptionEventAt DateTime?
+  /// First time the workspace had a paid subscription. Only workspaces that paid can lapse.
+  subscribedAt        DateTime?
+  /// When access ended. Data is deleted 30 days later unless the workspace subscribes again.
+  lapsedAt            DateTime?
+  /// When the retention sweep deleted a lapsed workspace's data.
+  dataClearedAt       DateTime?
+
+  @@index([billingCustomerId])
+  members     Membership[]
+  projects    Project[]
+  incidents   Incident[]
+  channels    NotificationChannel[]
+  settings    WorkspaceSettings?
+}
+
+/// Billing webhook deliveries already applied, by webhook-id, so a retry isn't applied twice.
+model BillingEvent {
+  id          String   @id
+  type        String
+  workspaceId String?
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+model Membership {
+  id          String    @id @default(cuid())
+  userId      String
+  workspaceId String
+  role        Role      @default(member)
+  createdAt   DateTime  @default(now())
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, workspaceId])
+}
+
+/// BYOK credentials. Secrets are AES-256-GCM encrypted with ENCRYPTION_KEY.
+model WorkspaceSettings {
+  workspaceId   String       @id
+  workspace     Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  llmProvider   LlmProvider?
+  llmModel      String?
+  llmApiKeyEnc  String?
+  llmApiKeyHint String?
+  llmBaseUrl    String?
+  /// Optional E2B key: runs a project's checks in a throwaway micro-VM when its repo has no CI.
+  e2bApiKeyEnc  String?
+  e2bApiKeyHint String?
+  updatedAt     DateTime     @updatedAt
+}
+
+// ── Projects & incidents ──────────────────────────────────────────────────
+
+model Project {
+  id                   String        @id @default(cuid())
+  workspaceId          String
+  workspace            Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name                 String
+  slug                 String
+  repoOwner            String
+  repoName             String
+  defaultBranch        String        @default("main")
+  /// GitHub App installation that grants access to this repo.
+  githubInstallationId Int?
+  /// Secret embedded in ingest URLs.
+  ingestKey            String        @unique
+  autoAnalyze          Boolean       @default(true)
+  autoOpenPr           Boolean       @default(true)
+  /// Merge is offered only after CI passed. Off: merging with CI missing reads "Merge without CI results".
+  requireCi            Boolean       @default(true)
+  draftPr              Boolean       @default(false)
+  /// Only accept events from these environments (empty = all).
+  environments         String[]      @default([])
+  /// Substrings/regexes; matching messages are dropped at ingest.
+  ignorePatterns       String[]      @default([])
+  /// Spike/slowdown alerts: "low" | "normal" | "high".
+  alertSensitivity     String        @default("normal")
+  /// Sandbox checks (E2B or local Docker), typed in by the user and never generated by the AI.
+  /// The model's regression test runs inside `checkTest`.
+  checkInstall         String?
+  checkBuild           String?
+  checkTest            String?
+  /// Routes never alerted on for spikes/slowdowns.
+  mutedRoutes          String[]      @default([])
+  lastDetectAt         DateTime?
+  /// Monorepo sub-folder the deployed app lives in (e.g. "apps/web").
+  pathPrefix           String        @default("")
+  /// Value Vercel asks the drain endpoint to echo in `x-vercel-verify`.
+  vercelVerifyToken    String?
+  /// Optional secret to verify `x-vercel-signature` (HMAC-SHA1).
+  vercelSecret         String?
+  /// Optional Sentry integration client secret to verify `sentry-hook-signature`.
+  sentrySecret         String?
+  lastEventAt          DateTime?
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+  incidents            Incident[]
+  events               Event[]
+  routeMetrics         RouteMetric[]
+  deploys              Deploy[]
+
+  @@unique([workspaceId, slug])
+}
+
+model Incident {
+  id            String            @id @default(cuid())
+  workspaceId   String
+  workspace     Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  projectId     String
+  project       Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  seq           Int
+  fingerprint   String
+  title         String
+  errorType     String?
+  message       String
+  culprit       String?
+  /// Normalized route ("/api/orders/:id"), set for errors that came with request info.
+  route         String?
+  kind          IncidentKind      @default(error)
+  /// Spike/slow incidents: when the route got back to normal (resolves after 15 minutes).
+  calmSince     DateTime?
+  status        IncidentStatus    @default(open)
+  stage         IncidentStage     @default(queued)
+  severity      Severity          @default(medium)
+  environment   String?
+  occurrences   Int               @default(1)
+  firstSeenAt   DateTime          @default(now())
+  lastSeenAt    DateTime          @default(now())
+  resolvedAt    DateTime?
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+  events        Event[]
+  analyses      Analysis[]
+  fixes         Fix[]
+  activities    Activity[]
+  messages      IncidentMessage[]
+  notifications Notification[]
+
+  @@unique([projectId, fingerprint])
+  @@unique([workspaceId, seq])
+  @@index([workspaceId, status, lastSeenAt])
+}
+
+/// A release seen for the first time (from events' `release`, e.g. a git SHA or Vercel deployment id).
+model Deploy {
+  id              String   @id @default(cuid())
+  projectId       String
+  project         Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  release         String
+  /// Git SHA when the release is one.
+  sha             String?
+  /// The release that was live before; null for the first one Hotfix saw (not a deploy).
+  previousRelease String?
+  previousSha     String?
+  /// First time an event from this release was seen.
+  at              DateTime
+
+  @@unique([projectId, release])
+  @@index([projectId, at])
+}
+
+/// Hosted fair-use counts per workspace and UTC day (new incidents, new releases). Kept apart
+/// from the rows they count, so deleting those doesn't reset the day's budget.
+model UsageCounter {
+  workspaceId String
+  kind        String
+  day         DateTime @db.Date
+  count       Int
+
+  @@id([workspaceId, kind, day])
+}
+
+/// Requests per route and minute (all of them, not only errors), kept 8 days.
+model RouteMetric {
+  id        String   @id @default(cuid())
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  route     String
+  minute    DateTime
+  requests  Int      @default(0)
+  errors5xx Int      @default(0)
+  /// Requests that reported a duration (= sum of `latency`).
+  timed     Int      @default(0)
+  /// Latency histogram, buckets in packages/shared/src/logs/metrics.ts.
+  latency   Int[]    @default([])
+
+  @@unique([projectId, route, minute])
+  @@index([minute])
+}
+
+model Event {
+  id          String      @id @default(cuid())
+  incidentId  String
+  incident    Incident    @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  projectId   String
+  project     Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  level       EventLevel
+  source      EventSource
+  message     String
+  errorType   String?
+  stack       String?
+  frames      Json        @default("[]")
+  environment String?
+  release     String?
+  service     String?
+  url         String?
+  metadata    Json?
+  occurredAt  DateTime
+  receivedAt  DateTime    @default(now())
+
+  @@index([incidentId, occurredAt])
+  @@index([projectId, receivedAt])
+}
+
+model Analysis {
+  id             String         @id @default(cuid())
+  incidentId     String
+  incident       Incident       @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  status         AnalysisStatus @default(pending)
+  provider       LlmProvider?
+  model          String?
+  title          String?
+  summary        String?
+  rootCause      String?
+  category       String?
+  confidence     Float?
+  suspectCommit  String?
+  manualSteps    String[]       @default([])
+  filesInspected String[]       @default([])
+  raw            Json?
+  /// The model's evidence, each item checked against the real source (VerifiedEvidence[]).
+  evidence       Json?
+  /// What Hotfix fetched and checked while diagnosing (TraceStep[]).
+  trace          Json?
+  error          String?
+  durationMs     Int?
+  inputTokens    Int?
+  outputTokens   Int?
+  createdAt      DateTime       @default(now())
+  completedAt    DateTime?
+  fixes          Fix[]
+
+  @@index([incidentId, createdAt])
+}
+
+model Fix {
+  id          String    @id @default(cuid())
+  incidentId  String
+  incident    Incident  @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  analysisId  String?
+  analysis    Analysis? @relation(fields: [analysisId], references: [id], onDelete: SetNull)
+  status      FixStatus @default(pending)
+  explanation String?
+  edits       Json      @default("[]")
+  diff        String?
+  branch      String?
+  prNumber    Int?
+  prUrl       String?
+  headSha     String?
+  error       String?
+  mergedAt    DateTime?
+  /// Commit the merge created on the base branch.
+  mergeSha    String?
+  /// First release seen that contains mergeSha; the recurrence window starts at deployedAt.
+  deployedRelease String?
+  deployedAt  DateTime?
+  /// Regression test written by the model from the incident (a new file, part of the PR).
+  testPath    String?
+  testContent String?
+  /// Before/after run of the regression test (Reproduction in @hotfix/shared).
+  reproduction Json?
+  /// Open the PR automatically once the failure is reproduced and the patch passes the test.
+  autoOpen    Boolean   @default(false)
+  /// After merge: "verified" (no recurrence in the watch window) or "recurred" (the error came back).
+  outcome     String?
+  outcomeAt   DateTime?
+  /// The repo's own CI on the PR: "pending" | "passed" | "failed" | "none" (no checks reported).
+  ciStatus    String?
+  /// Commit whose checks produced the current CI result.
+  ciSha       String?
+  ciSummary   String?
+  actionClaim String?
+  actionClaimAt DateTime?
+  /// Individual checks: { name, state, url, details }[].
+  ciChecks    Json?
+  /// Corrected patches pushed after a CI failure (at most one).
+  ciAttempts  Int       @default(0)
+  ciStartedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([incidentId, createdAt])
+}
+
+/// "Ask about this incident" conversation, grounded in the incident's data.
+model IncidentMessage {
+  id         String   @id @default(cuid())
+  incidentId String
+  incident   Incident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  role       String
+  content    String
+  userId     String?
+  createdAt  DateTime @default(now())
+
+  @@index([incidentId, createdAt])
+}
+
+model Activity {
+  id         String   @id @default(cuid())
+  incidentId String
+  incident   Incident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  type       String
+  message    String
+  actor      String?
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  @@index([incidentId, createdAt])
+}
+
+// ── Notifications ─────────────────────────────────────────────────────────
+
+model NotificationChannel {
+  id              String         @id @default(cuid())
+  workspaceId     String
+  workspace       Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  type            ChannelType
+  name            String
+  enabled         Boolean        @default(true)
+  /// Encrypted JSON config (bot tokens, webhook URLs).
+  configEnc       String
+  /// Random secret for inbound callbacks (Telegram button presses).
+  callbackSecret  String         @unique
+  lastDeliveredAt DateTime?
+  lastError       String?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  notifications   Notification[]
+}
+
+model Notification {
+  id         String              @id @default(cuid())
+  channelId  String
+  channel    NotificationChannel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  incidentId String
+  incident   Incident            @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  kind       String
+  fixId      String?
+  /// Original chat payload with only link buttons, for edits after a fix becomes inactive.
+  inactiveMarkup Json?
+  /// e.g. Telegram "chatId:messageId", so we can edit the message after a merge.
+  externalId String?
+  error      String?
+  createdAt  DateTime            @default(now())
+
+  @@index([incidentId])
+}
+
+// ── Background jobs (Postgres-backed queue, SKIP LOCKED) ──────────────────
+
+model Job {
+  id          String    @id @default(cuid())
+  type        String
+  payload     Json
+  status      JobStatus @default(queued)
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(3)
+  runAt       DateTime  @default(now())
+  lockedAt    DateTime?
+  lockedBy    String?
+  lastError   String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([status, runAt])
+}
+
+/// Chats that recently messaged a Telegram bot (seen by the poller), so "Find my chat" works
+/// even while Hotfix is already polling that bot. Keyed by a hash of the bot token.
+model TelegramChat {
+  id        String   @id
+  botHash   String
+  chatId    String
+  type      String
+  name      String
+  members   Json     @default("[]")
+  updatedAt DateTime @updatedAt
+
+  @@index([botHash, updatedAt])
+}

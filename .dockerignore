@@ -1,0 +1,11 @@
+**/node_modules
+**/.next
+**/dist
+**/.turbo
+**/*.log
+.env
+.env.*
+!.env.example
+.git
+packages/db/src/generated
+**/.hotfixrc

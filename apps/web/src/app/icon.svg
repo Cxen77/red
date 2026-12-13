@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" shape-rendering="crispEdges">
+  <title>IncidentLens</title>
+  <rect width="32" height="32" rx="6" fill="#0a0f1c"/>
+  <g transform="translate(6 6) scale(2)">
+    <path fill="#33e29a" d="M1 0h2v10H1zM7 0h2v10H7z"/>
+    <path fill="#0f8f5c" d="M0 1h1v8H0zM9 1h1v8H9z"/>
+    <path fill="#fed7aa" d="M4 2h2v6H4zM3 4h4v2H3z"/>
+  </g>
+</svg>

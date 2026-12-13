@@ -1,0 +1,2 @@
+ALTER TABLE "Fix" ADD COLUMN "ciSha" TEXT;
+ALTER TABLE "Fix" ADD COLUMN "actionClaim" TEXT, ADD COLUMN "actionClaimAt" TIMESTAMP(3);

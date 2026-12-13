@@ -1,0 +1,46 @@
+{
+  "name": "hotfix-cli",
+  "version": "0.1.0",
+  "description": "Catch crashes from any command, report them to Hotfix and let your coding agent fix them.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "hotfix-cli": "./dist/hotfix.js",
+    "hotfix": "./dist/hotfix.js"
+  },
+  "files": [
+    "dist",
+    "NOTICE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/101xAnshu/hotfix.git",
+    "directory": "apps/cli"
+  },
+  "homepage": "https://usehotfix.com/docs/cli",
+  "keywords": [
+    "errors",
+    "crash",
+    "debugging",
+    "ai",
+    "claude",
+    "codex",
+    "hotfix"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "bun build src/index.ts --target=node --outfile=dist/hotfix.js && chmod +x dist/hotfix.js",
+    "prepublishOnly": "bun run build",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "start:local": "bun src/index.ts"
+  },
+  "devDependencies": {
+    "@hotfix/shared": "workspace:*",
+    "@hotfix/tsconfig": "workspace:*",
+    "@types/bun": "1.4.4",
+    "@types/node": "22.20.5"
+  }
+}
